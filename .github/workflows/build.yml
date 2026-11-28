@@ -1,0 +1,68 @@
+name: build
+
+on:
+    push:
+        branches: [main]
+        paths:
+            - 'Dockerfile'
+            - '.github/workflows/build.yml'
+    workflow_dispatch:
+
+# ensure only one runs
+concurrency:
+    group: build-main
+    cancel-in-progress: false
+
+permissions:
+    contents: read
+    packages: write
+
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7.0.1
+
+            # read the caddy version from the final FROM line, e.g. "FROM caddy:2.11.9"
+            - id: version
+              run: |
+                  version=$(grep -E '^FROM caddy:[0-9]' Dockerfile | grep -v builder | tail -n1 | sed -E 's/^FROM caddy:([^ ]+).*/\1/')
+                  if [ -z "$version" ]; then
+                      echo "could not read caddy version from Dockerfile" >&2
+                      exit 1
+                  fi
+                  echo "caddy=$version" >> "$GITHUB_OUTPUT"
+                  echo "Caddy version: $version"
+
+            - uses: docker/setup-buildx-action@v4.4.1
+            - uses: docker/login-action@v4.6.0
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+
+            - id: meta
+              uses: docker/metadata-action@v6.2.0
+              with:
+                  images: ghcr.io/${{ github.repository }}
+                  # 2.11.9, 2.11, 2, latest
+                  tags: |
+                      type=semver,pattern={{version}},value=${{ steps.version.outputs.caddy }}
+                      type=semver,pattern={{major}}.{{minor}},value=${{ steps.version.outputs.caddy }}
+                      type=semver,pattern={{major}},value=${{ steps.version.outputs.caddy }}
+                      type=raw,value=latest
+                  labels: |
+                      org.opencontainers.image.title=caddy-cloudflare
+                      org.opencontainers.image.description=Caddy ${{ steps.version.outputs.caddy }} with the Cloudflare DNS module
+                      org.opencontainers.image.version=${{ steps.version.outputs.caddy }}
+
+            - uses: docker/build-push-action@v7.4.0
+              with:
+                  context: .
+                  file: ./Dockerfile
+                  push: true
+                  tags: ${{ steps.meta.outputs.tags }}
+                  labels: ${{ steps.meta.outputs.labels }}
+                  platforms: linux/amd64
+                  cache-from: type=gha
+                  cache-to: type=gha,mode=max
